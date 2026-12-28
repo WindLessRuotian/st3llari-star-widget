@@ -584,6 +584,22 @@ var css = [
   // 群星移植：只有亲手拖动松手时才滑过去；刚打开、换大小、窗口变化时直接到位
   '.dshwv-root.dshwv-glide{transition:left .16s ease,top .16s ease,transform .3s ease}',
   '.dshwv-root.dshwv-dragging{cursor:grabbing;transition:none}',
+  // 群星移植：召唤出来的伙伴。大家的对话框会同时冒出来，所以有伙伴时都缩到和人一样宽，立在各自头顶
+  '.dshwv-root.dshwv-friend{right:auto;bottom:auto;z-index:9998;transition:left .3s ease,top .3s ease}',
+  '.dshwv-root.dshwv-friend.dshwv-dragging{transition:none}',
+  '.dshwv-friend .dshwv-img{cursor:grab;touch-action:none}',
+  '.dshwv-friend.dshwv-dragging .dshwv-img{cursor:grabbing}',
+  // 跳舞时：人不挡下面的页面，位置和压扁都由每一帧直接写
+  '.dshwv-root.dshwv-dancing{transition:none !important}',
+  '.dshwv-dancing .dshwv-body{transition:none !important;transform-origin:70.3% 100%}',
+  '.dshwv-dancing .dshwv-img{pointer-events:none !important}',
+  '.dshwv-dancing .dshwv-menu-btn{display:none}',
+  '.dshwv-root.dshwv-homing{transition:translate .7s ease}',
+  '.dshwv-dancebar{position:fixed;right:16px;bottom:16px;z-index:10001;display:flex;align-items:center;gap:8px;max-width:calc(100vw - 32px);box-sizing:border-box;padding:7px 10px;border-radius:10px;background:#fff;color:#203170;border:1px solid rgba(32,49,112,.25);box-shadow:0 4px 16px rgba(15,23,42,.22);font-size:12px;color-scheme:light}',
+  '.dshwv-dancebar b{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+  '.dshwv-dancebar input{width:80px;accent-color:#203170}',
+  '.dshwv-together .dshwv-pop{transform-origin:0 0;transform:translate(40%,-1%) scale(.6)}',
+  '.dshwv-together .dshwv-text .dshwv-trow:only-child{font-size:calc(var(--dshw-u) * 88) !important;max-width:calc(var(--dshw-u) * 640) !important}',
   '.dshwv-body{position:absolute;left:0;top:0;width:100%;height:100%;transform-origin:50% 100%;transition:transform .22s cubic-bezier(.34,1.56,.64,1)}',
   // v757（issue #147）：`.dshwv-img` 由 `pointer-events:none` 改为 `auto` —— 鲸鱼身体**自己接指针事件**。
   // 原来靠"主文档监听 + isWhaleHit()"判定命中，而指针落在 `<iframe>`（如右侧栏 HTML 预览）上时
@@ -2008,6 +2024,29 @@ roleBtn.addEventListener('click', function (e) { e.stopPropagation(); toggleRole
 roleImportBtn.addEventListener('click', function (e) { e.stopPropagation(); roleFileInput.click() })
 roleFileInput.addEventListener('change', function () { onRoleFileChosen(roleFileInput) })
 menuBox.appendChild(rowRole)
+// 群星移植：召唤伙伴
+var rowFriends = menuRow()
+rowFriends.appendChild(menuLabel('伙伴'))
+;[['叫一位', function () { starSummon() }], ['全叫来', starSummonAll], ['都回去', starDismissAll]].forEach(function (one) {
+  var b = document.createElement('button')
+  b.type = 'button'
+  b.className = 'dshwv-roleimport'
+  b.textContent = one[0]
+  b.addEventListener('click', function (e) { e.stopPropagation(); one[1]() })
+  rowFriends.appendChild(b)
+})
+menuBox.appendChild(rowFriends)
+var rowDance = menuRow()
+rowDance.appendChild(menuLabel('跳舞'))
+;[['开始蹦迪', function () { closeMenu(); starDanceStart() }], ['选歌', function () { starDancePick(false) }]].forEach(function (one) {
+  var b = document.createElement('button')
+  b.type = 'button'
+  b.className = 'dshwv-roleimport'
+  b.textContent = one[0]
+  b.addEventListener('click', function (e) { e.stopPropagation(); one[1]() })
+  rowDance.appendChild(b)
+})
+menuBox.appendChild(rowDance)
 menuBox.appendChild(row1)
 menuBox.appendChild(row2)
 menuBox.appendChild(row6)
@@ -9122,16 +9161,461 @@ function starImage(id) {
   var who = starCharacter()
   return id === 'bimg_petpet' && who && who.petpet ? 'bimg_petpet_' + who.petpet : id
 }
+// —— 群星移植：伙伴。右键主角叫出下一位，右键伙伴让她回去 ——
+var STAR_FRIENDS_KEY = 'dshw-friends'
+var starFriends = [] // { id, el, body, pop, text, cell:[列,行], at:[x,y]（自己拖过的位置，占窗口的比例）}
+var starFriendsRaf = 0
+function starMainId() {
+  var id = ''
+  try { id = localStorage.getItem('dshw-role') || '' } catch (err) {}
+  return id || 'default'
+}
+function starFriendsSave() {
+  try { localStorage.setItem(STAR_FRIENDS_KEY, JSON.stringify(starFriends.filter(function (f) { return !f.temp }).map(function (f) { return { id: f.id, at: f.at } }))) } catch (err) {}
+}
+function starJump(el, delay) {
+  try {
+    el.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(-11%)', easing: 'ease-in' }, { transform: 'translateY(0) scaleY(.94)' }, { transform: 'translateY(0)' }],
+      { duration: 420, delay: delay || 0, easing: 'ease-out' })
+  } catch (err) {}
+}
+function starPick(who, last) {
+  var lines = starMoodLines(who).filter(function (l) { return l.t !== last })
+  var at = Math.random() * lines.reduce(function (n, l) { return n + l.w }, 0)
+  for (var i = 0; i < lines.length; i++) if ((at -= lines[i].w) < 0) return lines[i].t
+  return lines.length ? lines[0].t : ''
+}
+function starFriendHush(f) { clearTimeout(f.timer); f.pop.classList.remove('dshwv-pop-open') }
+function starFriendSay(f, rua) {
+  var who = (window.StarCharacters || {})[f.id]
+  if (!who || !bubbleOn) return
+  clearTimeout(f.timer)
+  var row = document.createElement('div')
+  row.className = 'dshwv-trow'
+  // 指定要摸头动图就给；平时说话和主角一样，偶尔出一次
+  if (rua || Math.random() < 1 / 11) {
+    var pic = document.createElement('img')
+    pic.src = '/dsh-whale/bubble-img.png?id=bimg_petpet_' + (who.petpet || 'host')
+    pic.style.cssText = 'display:block;max-width:calc(var(--dshw-u) * 380);max-height:calc(var(--dshw-u) * 380)'
+    row.appendChild(pic)
+    f.last = ''
+  } else {
+    f.last = starPick(who, f.last)
+    row.textContent = f.last
+    row.style.cssText = 'font-weight:700;white-space:normal;overflow-wrap:anywhere'
+  }
+  f.text.style.color = who.color.ink
+  f.text.replaceChildren(row)
+  f.pop.classList.add('dshwv-pop-open')
+  f.timer = setTimeout(function () { starFriendHush(f) }, BUBBLE_MS)
+}
+// 点主角：全体一起跳，各说一句（主角自己的那句由 whaleClick 说）
+function starChorus() {
+  starFriends.forEach(function (f, n) { starFriendReact(f, n * 50, false) })
+}
+function starFriendReact(f, wait, rua) {
+  starJump(f.body, wait)
+  clearTimeout(f.turn)
+  f.turn = setTimeout(function () { starFriendSay(f, rua) }, wait)
+}
+// 点伙伴：她自己说一句；其他人里随机挑几位（一位到全部），跳一下，冒出自己的摸头动图
+function starFriendTap(from) {
+  starFriendSay(from)
+  var others = starFriends.filter(function (f) { return f !== from })
+  // 正在提醒“等你回答”时，不占主角的对话框
+  if (!(bubbleScene && bubbleScene.kind === 'wait')) others.push(null)
+  for (var i = others.length - 1; i > 0; i--) { var k = Math.floor(Math.random() * (i + 1)), t = others[i]; others[i] = others[k]; others[k] = t }
+  others.slice(0, 1 + Math.floor(Math.random() * others.length)).forEach(function (f, n) {
+    if (f) { starFriendReact(f, n * 50, true); return }
+    starJump(body, n * 50)
+    if (bubbleOn) starShowMods([{ type: 'image', imgId: 'bimg_petpet', size: 6 }])
+  })
+}
+function starFriendDress(f, id) {
+  f.id = id
+  f.last = ''
+  starFriendHush(f)
+  var who = window.StarCharacters[id]
+  var frame = frameBuiltin()
+  for (var k in frame.slots) { frame.slots[k].paint.line = who.color.line; frame.slots[k].paint.bg = who.color.fill }
+  f.shape.innerHTML = frameSvgMarkup(frame, null)
+  f.img.style.clipPath = ''
+  f.img.alt = who.name
+  // 透明的边角不挡下面的页面：按图的轮廓裁一下
+  f.img.onload = function () {
+    try {
+      var cv = document.createElement('canvas'), w = f.img.naturalWidth, h = f.img.naturalHeight, k = 610 / Math.max(w, h)
+      cv.width = cv.height = 610
+      cv.getContext('2d').drawImage(f.img, 610 - w * k, 610 - h * k, w * k, h * k)
+      f.img.style.clipPath = buildHitClipPath(cv)
+    } catch (err) {}
+  }
+  f.img.src = roleUrl(id)
+}
+function starFriendAdd(id, at) {
+  var f = { id: id, at: at || null, cell: null, last: '' }
+  function box(cls, parent) { var d = document.createElement('div'); d.className = cls; parent.appendChild(d); return d }
+  f.el = document.createElement('div')
+  f.el.className = 'dshwv-root dshwv-friend dshwv-together'
+  f.body = box('dshwv-body', f.el)
+  f.img = document.createElement('img')
+  f.img.className = 'dshwv-img'
+  f.img.draggable = false
+  f.body.appendChild(f.img)
+  f.pop = box('dshwv-pop', f.body)
+  f.shape = box('dshwv-shapewrap', f.pop)
+  f.text = box('dshwv-text', f.pop)
+  starFriendDress(f, id)
+  f.pop.addEventListener('click', function (e) { e.stopPropagation(); starFriendSay(f) })
+  f.el.addEventListener('contextmenu', function (e) { e.preventDefault(); e.stopPropagation(); starDismiss(f) })
+  f.img.addEventListener('pointerdown', function (e) {
+    if (e.button !== 0) return
+    e.preventDefault()
+    var r = f.el.getBoundingClientRect(), moved = false
+    try { f.img.setPointerCapture(e.pointerId) } catch (err) {}
+    f.body.style.transform = SQUISH
+    pressing = true
+    if (pressOn !== false) playPress()
+    function move(ev) {
+      var dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY
+      if (!moved && dx * dx + dy * dy < CLICK_SQ) return
+      moved = true
+      f.el.classList.add('dshwv-dragging')
+      starFriendPut(f, r.left + dx, r.top + dy)
+    }
+    function up(ev) {
+      f.img.removeEventListener('pointermove', move)
+      f.img.removeEventListener('pointerup', up)
+      f.img.removeEventListener('pointercancel', up)
+      f.body.style.transform = ''
+      f.el.classList.remove('dshwv-dragging')
+      pressUp()
+      if (!moved) { if (ev.type === 'pointerup') starFriendTap(f); return }
+      // 拖过的就留在那里，不再跟着主角走
+      var vp = viewport(), b = f.el.offsetWidth, x = parseFloat(f.el.style.left), y = parseFloat(f.el.style.top)
+      f.at = [x / Math.max(1, vp.w - b), y / Math.max(1, vp.h - b)]
+      f.cell = null
+      starFriendsSave()
+      starFriendsSoon()
+    }
+    f.img.addEventListener('pointermove', move)
+    f.img.addEventListener('pointerup', up)
+    f.img.addEventListener('pointercancel', up)
+  })
+  starFriends.push(f)
+  document.body.appendChild(f.el)
+  return f
+}
+function starFriendPut(f, left, top, flip) {
+  var vp = viewport(), b = f.el.offsetWidth
+  left = clamp(left, 0, Math.max(0, vp.w - b))
+  top = clampWidgetTop(top, Math.max(0, vp.h - b))
+  f.el.style.left = Math.round(left) + 'px'
+  f.el.style.top = Math.round(top) + 'px'
+  f.el.classList.toggle('dshwv-left', flip === undefined ? left + b / 2 < vp.w / 2 : flip)
+}
+function starFriendsSoon() {
+  if (starFriendsRaf || !starFriends.length) return
+  starFriendsRaf = requestAnimationFrame(function () { starFriendsRaf = 0; try { starFriendsLay() } catch (err) {} })
+}
+// 排队形：以主角为原点划格子，一格能放下一个人和她头顶的对话框；从近到远挑空格，不挡输入框
+function starFriendsLay() {
+  root.classList.toggle('dshwv-together', starFriends.length > 0)
+  if (!starFriends.length || starDance || (drag && drag.active)) return
+  var b = root.offsetWidth, vp = viewport(), side = b * 0.5945, gap = b - side, W = b * 0.61, H = b
+  var flip = !!state.flip, x0 = state.left + (flip ? 0 : gap), y0 = state.top + gap
+  starFriends.forEach(function (f) {
+    f.el.style.setProperty('--dshw-scale', String(state.scale))
+    if (f.at && !f.el.classList.contains('dshwv-dragging')) starFriendPut(f, f.at[0] * (vp.w - b), f.at[1] * (vp.h - b))
+  })
+  function hits(x, y, r) { return x < r.right && x + side > r.left && y < r.bottom && y + side > r.top }
+  var input = document.querySelector('[data-composer-card]')
+  var keep = input ? [input.getBoundingClientRect()] : []
+  starFriends.forEach(function (f) {
+    if (!f.at) return
+    var l = parseFloat(f.el.style.left) + (f.el.classList.contains('dshwv-left') ? 0 : gap), t = parseFloat(f.el.style.top) + gap
+    keep.push({ left: l + side * 0.2, right: l + side * 0.8, top: t + side * 0.2, bottom: t + side * 0.8 })
+  })
+  var free = [], minTop = clampWidgetTop(0)
+  for (var c = -20; c <= 20; c++) for (var r = -12; r <= 12; r++) {
+    if (!c && !r) continue
+    var x = x0 + c * W, y = y0 - r * H
+    if (x < -1 || x + side > vp.w + 1 || y - gap < minTop - 1 || y + side > vp.h + 1) continue
+    if (keep.some(function (k) { return hits(x, y, k) })) continue
+    free.push([c, r])
+  }
+  free.sort(function (a, z) { return Math.hypot(a[0] * W, a[1] * H) - Math.hypot(z[0] * W, z[1] * H) || a[0] - z[0] })
+  function take(cell) { for (var i = 0; i < free.length; i++) if (free[i][0] === cell[0] && free[i][1] === cell[1]) return free.splice(i, 1)[0]; return null }
+  var auto = starFriends.filter(function (f) { return !f.at })
+  auto.forEach(function (f) { f.cell = f.cell && take(f.cell) })
+  var extra = 0
+  auto.forEach(function (f) {
+    if (!f.cell) f.cell = free.shift() || null
+    // 实在没有空位（窗口很小或人很大）就错开一点叠着站
+    var cx = f.cell ? x0 + f.cell[0] * W : x0 + (flip ? 1 : -1) * (++extra) * side * 0.35
+    var cy = f.cell ? y0 - f.cell[1] * H : y0
+    starFriendPut(f, cx - (flip ? 0 : gap), cy - gap, flip)
+  })
+}
+function starSummonNext() {
+  var here = [starMainId()].concat(starFriends.map(function (f) { return f.id }))
+  var id = Object.keys(window.StarCharacters || {}).filter(function (k) { return here.indexOf(k) < 0 })[0]
+  return id ? starFriendAdd(id) : null
+}
+function starSummon() {
+  var f = starSummonNext()
+  if (!f) { starChorus(); if (!(bubbleScene && bubbleScene.kind === 'wait')) starSpeak('人都到齐了。'); return } // 八位都在了
+  starFriendsSave()
+  starFriendsLay()
+  starJump(f.body)
+  starFriendSay(f)
+}
+function starSummonAll() {
+  while (starSummonNext()) { /* 一直叫到没有为止 */ }
+  closeMenu()
+  starFriendsSave()
+  starFriendsLay()
+  whaleClick()
+  starChorus()
+}
+function starDismiss(f) {
+  clearTimeout(f.timer); clearTimeout(f.turn)
+  starFriends.splice(starFriends.indexOf(f), 1)
+  f.el.remove()
+  starFriendsSave()
+  starFriendsLay()
+}
+function starDismissAll() { closeMenu(); starFriends.slice().forEach(starDismiss) }
+// 主角换成了某位伙伴：两个人对调，不会出现两个一样的
+function starFriendsSwap(id) {
+  var twin = starFriends.filter(function (f) { return f.id === id })[0], old = starMainId()
+  if (!twin) return
+  if (old !== id && window.StarCharacters[old]) { starFriendDress(twin, old); starFriendsSave() }
+  else starDismiss(twin)
+}
+function starFriendsLoad() {
+  try {
+    var main = starMainId(), seen = {}
+    seen[main] = true
+    ;(JSON.parse(localStorage.getItem(STAR_FRIENDS_KEY) || '[]') || []).forEach(function (one) {
+      if (!one || seen[one.id] || !(window.StarCharacters || {})[one.id]) return
+      seen[one.id] = true
+      starFriendAdd(one.id, Array.isArray(one.at) && one.at.every(function (n) { return n >= 0 && n <= 1 }) ? one.at : null)
+    })
+    starFriendsSoon()
+  } catch (err) {}
+}
+// —— 群星移植：蹦迪。鼓点一响弹直，半拍后压扁贴地，下一个鼓点再弹起；每拍朝自己的方向跑一步 ——
+var starDance = null // 跳舞时是 { audio, beat, all, raf, … }，平时是 null
+var starDanceBusy = false
+var STAR_DANCE_VOL = 'dshw-dance-vol', STAR_DANCE_BEAT = 'dshw-dance-beat'
+// 一拍里的身高（从鼓点算起，0 到 1）。照着参考视频一帧一帧量的
+var STAR_DANCE_CURVE = [[0, 0.8], [0.04, 0.97], [0.14, 1], [0.27, 1.01], [0.35, 1.07], [0.42, 1.01], [0.5, 0.85], [0.57, 0.65], [0.65, 0.58], [0.73, 0.55], [0.87, 0.55], [0.95, 0.6], [1, 0.8]]
+function starDanceTall(x) {
+  for (var i = 1; i < STAR_DANCE_CURVE.length; i++) {
+    var a = STAR_DANCE_CURVE[i - 1], b = STAR_DANCE_CURVE[i]
+    if (x <= b[0]) return a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])
+  }
+  return 1
+}
+// 找鼓点：只留低音，看哪种速度最合拍；再分段微调，歌被剪过、拍子错开一点也跟得上
+function starDanceListen(bytes) {
+  var rate = 11025, hop = 55, dt = hop / rate
+  return new OfflineAudioContext(1, 1, rate).decodeAudioData(bytes).then(function (song) {
+    var off = new OfflineAudioContext(1, song.length, rate), src = off.createBufferSource(), low = off.createBiquadFilter()
+    src.buffer = song
+    low.type = 'lowpass'
+    low.frequency.value = 130
+    src.connect(low)
+    low.connect(off.destination)
+    src.start()
+    return off.startRendering()
+  }).then(function (out) {
+    var data = out.getChannelData(0), n = Math.floor(data.length / hop), level = new Float32Array(n), hit = new Float32Array(n), i, k
+    for (i = 0; i < n; i++) { var q = 0; for (k = 0; k < hop; k++) q += data[i * hop + k] * data[i * hop + k]; level[i] = Math.sqrt(q / hop) }
+    for (i = 2; i < n; i++) hit[i] = Math.max(0, level[i] - level[i - 2])
+    var end = n * dt, WIN = 12
+    // 这一段里，每隔 P 秒、错开 o 秒的位置上，鼓点有多重
+    function weigh(P, o, from, to) { var sum = 0, m = Math.ceil((from - o) / P); for (var t = o + m * P; t < to; t += P) sum += hit[Math.round(t / dt)] || 0; return sum }
+    function fit(P) { var sum = 0; for (var from = 0; from < end - 2; from += WIN) { var top = 0; for (var o = 0; o < P; o += 0.01) top = Math.max(top, weigh(P, o, from, Math.min(end, from + WIN)) * P); sum += top } return sum }
+    var best = 120, most = -1, bpm, f
+    for (bpm = 90; bpm < 180; bpm += 0.5) if ((f = fit(60 / bpm)) > most) { most = f; best = bpm }
+    var near = best
+    for (bpm = near - 0.5; bpm <= near + 0.5; bpm += 0.1) if ((f = fit(60 / bpm)) > most) { most = f; best = bpm }
+    var P = 60 / best, base = 0
+    most = -1
+    for (var o = 0; o < P; o += dt) if ((f = weigh(P, o, 0, end) + weigh(P, o + dt, 0, end) + weigh(P, o - dt, 0, end)) > most) { most = f; base = o }
+    var marks = [], at = base
+    for (var from = 0; from < end; from += 4) {
+      var top = -1, pick = at
+      for (o = at - 0.06; o <= at + 0.06; o += dt) { f = weigh(P, o, Math.max(0, from - 3), Math.min(end, from + 7)) * (1 - Math.abs(o - at) * 3); if (f > top) { top = f; pick = o } }
+      at = pick
+      marks.push(Math.round(at * 1000) / 1000)
+    }
+    return { period: P, every: 4, marks: marks }
+  })
+}
+function starDanceVolume() { var v = Number(localStorage.getItem(STAR_DANCE_VOL)); return localStorage.getItem(STAR_DANCE_VOL) !== null && v >= 0 && v <= 1 ? v : 0.5 }
+var starDanceInput = document.createElement('input')
+starDanceInput.type = 'file'
+starDanceInput.accept = 'audio/*,.m4a,.mp3,.flac,.ogg,.opus,.wav,.aac'
+starDanceInput.style.display = 'none'
+menuBox.appendChild(starDanceInput)
+var starDancePlayAfter = false
+function starDancePick(play) { starDancePlayAfter = play; starDanceInput.value = ''; starDanceInput.click() }
+starDanceInput.addEventListener('change', function () {
+  var file = starDanceInput.files && starDanceInput.files[0]
+  if (!file) return
+  fetch('/dsh-whale/dance-music?name=' + encodeURIComponent(file.name), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file })
+    .then(function (r) { return r.json() })
+    .then(function (d) {
+      if (!d.ok) { dshwvToast('⚠ ' + d.error); return }
+      dshwvToast('歌换成了「' + d.name.replace(/[<&]/g, ' ') + '」', 'ok')
+      var again = starDancePlayAfter || !!starDance
+      starDanceStop(true)
+      if (again) starDanceStart()
+    })
+    .catch(function () { dshwvToast('⚠ 歌没有存上，请再试一次') })
+})
+function starDanceStart() {
+  if (starDance || starDanceBusy) return
+  starDanceBusy = true
+  fetch('/dsh-whale/dance-music', { cache: 'no-store' }).then(function (r) {
+    if (r.status === 404) { dshwvToast('先选一首歌', 'ok'); starDancePick(true); return }
+    if (!r.ok) throw new Error('歌打不开')
+    var name = decodeURIComponent(r.headers.get('X-Song-Name') || '')
+    return r.blob().then(function (blob) {
+      var key = name + '|' + blob.size, beat = null
+      try { var kept = JSON.parse(localStorage.getItem(STAR_DANCE_BEAT)); if (kept && kept.key === key) beat = kept.beat } catch (err) {}
+      return (beat ? Promise.resolve(beat) : blob.arrayBuffer().then(starDanceListen)).then(function (found) {
+        try { localStorage.setItem(STAR_DANCE_BEAT, JSON.stringify({ key: key, beat: found })) } catch (err) {}
+        return starDanceGo(blob, name, found)
+      })
+    })
+  }).catch(function () { starDanceStop(true); dshwvToast('⚠ 这首歌放不出来，换一首试试') }).then(function () { starDanceBusy = false })
+}
+function starDanceGo(blob, name, beat) {
+  if (window.__starWidgetStop === undefined) return // 等着的时候插件已经停用
+  // 全体上场：没叫出来的临时叫来，跳完再回去
+  for (var f; (f = starSummonNext());) f.temp = true
+  starFriendsLay()
+  var url = URL.createObjectURL(blob), audio = new Audio(url)
+  audio.addEventListener('ended', function () { if (starDance && starDance.audio === audio) starDanceStop() }) // 放完一首就散场
+  audio.volume = starDanceVolume()
+  var bar = document.createElement('div')
+  bar.className = 'dshwv-dancebar'
+  bar.innerHTML = '<span>♪</span><b></b><input type="range" min="0" max="1" step="0.01" title="音量"><button type="button" class="dshwv-roleimport">选歌</button><button type="button" class="dshwv-roleimport">停下</button>'
+  bar.querySelector('b').textContent = name
+  var slide = bar.querySelector('input'), keys = bar.querySelectorAll('button')
+  slide.value = String(audio.volume)
+  slide.addEventListener('input', function () { audio.volume = Number(slide.value); try { localStorage.setItem(STAR_DANCE_VOL, slide.value) } catch (err) {} })
+  keys[0].addEventListener('click', function () { starDancePick(true) })
+  keys[1].addEventListener('click', function () { starDanceStop() })
+  document.body.appendChild(bar)
+  if (!(bubbleScene && bubbleScene.kind === 'wait')) hideBubble()
+  var all = [{ el: root, body: body, img: img }].concat(starFriends)
+  all.forEach(function (d) {
+    if (d.pop) starFriendHush(d)
+    d.el.classList.remove('dshwv-homing')
+    d.el.classList.add('dshwv-dancing')
+    d.look = d.el.classList.contains('dshwv-left')
+    d.x = d.y = d.fromX = d.fromY = d.toX = d.toY = 0 // 离自己原来站的地方多远
+    d.steps = 0
+  })
+  starDance = { audio: audio, url: url, beat: beat, all: all, bar: bar, last: null, raf: 0 }
+  starDance.raf = requestAnimationFrame(starDanceFrame)
+  return audio.play()
+}
+// 走一步：朝目的地迈一段，到了就换个地方。目的地在整个窗口里随便挑，尽量离别人远一点
+function starDanceStep(d, all, vp, side) {
+  var r = d.el.getBoundingClientRect(), gap = r.width - side
+  var left = parseFloat(d.el.style.left) || 0, top = parseFloat(d.el.style.top) || 0
+  var homeX = left + (d.el.classList.contains('dshwv-left') ? 0 : gap), homeY = top + gap
+  d.fromX = d.toX; d.fromY = d.toY
+  var x = homeX + d.fromX, y = homeY + d.fromY
+  if (!d.steps || Math.hypot(d.goX - x, d.goY - y) < side * 0.4) {
+    var far = -1
+    for (var i = 0; i < 6; i++) {
+      var gx = Math.random() * Math.max(0, vp.w - side), gy = widgetTopMin() + Math.random() * Math.max(0, vp.h - side - widgetTopMin())
+      var room = all.reduce(function (m, o) { return o === d || o.goX === undefined ? m : Math.min(m, Math.hypot(o.goX - gx, o.goY - gy)) }, 1e4)
+      if (room > far) { far = room; d.goX = gx; d.goY = gy }
+    }
+    d.steps = 5 + Math.floor(Math.random() * 6)
+    d.pace = side * (0.45 + Math.random() * 0.55)
+  }
+  d.steps--
+  var dx = d.goX - x, dy = d.goY - y, k = Math.min(1, d.pace / (Math.hypot(dx, dy) || 1))
+  d.toX = d.fromX + dx * k
+  d.toY = d.fromY + dy * k
+  if (Math.abs(dx) > side * 0.15) d.turn = dx > 0 ? 1 : -1
+  d.el.style.zIndex = String(9800 + Math.round((homeY + d.toY) / vp.h * 190)) // 站得靠下的在前面
+}
+function starDanceFrame() {
+  var s = starDance
+  if (!s) return
+  s.raf = requestAnimationFrame(starDanceFrame)
+  var t = s.audio.currentTime, P = s.beat.period, marks = s.beat.marks
+  var off = marks[Math.max(0, Math.min(marks.length - 1, Math.floor(t / s.beat.every)))] || 0
+  var beats = (t - off) / P, n = Math.floor(beats), at = beats - n
+  // 拍子微调时可能退回去一点点，不重复迈步
+  if (s.last === null || n > s.last) {
+    s.last = n
+    var vp = viewport(), side = root.offsetWidth * 0.5945
+    s.all.forEach(function (d) { starDanceStep(d, s.all, vp, side) })
+  }
+  var tall = starDanceTall(at), wide = 1 + (1 - tall) * 0.28
+  var go = Math.min(1, at / 0.5), slide = go * go * (3 - 2 * go), hop = at < 0.5 ? Math.sin(Math.PI * go) * 0.13 : 0
+  s.all.forEach(function (d) {
+    d.x = d.fromX + (d.toX - d.fromX) * slide
+    d.y = d.fromY + (d.toY - d.fromY) * slide
+    d.el.style.translate = d.x.toFixed(1) + 'px ' + (d.y - hop * root.offsetWidth * 0.5945).toFixed(1) + 'px'
+    d.body.style.transform = 'scale(' + wide.toFixed(3) + ',' + tall.toFixed(3) + ')'
+    d.img.style.scale = (d.turn || -1) * (d.look ? -1 : 1) > 0 ? '-1 1' : ''
+  })
+}
+// 停下：歌停，各回各位；临时叫来的跳完就走
+function starDanceStop(now) {
+  var s = starDance
+  if (!s) return
+  starDance = null
+  cancelAnimationFrame(s.raf)
+  s.audio.pause()
+  s.audio.removeAttribute('src')
+  URL.revokeObjectURL(s.url)
+  s.bar.remove()
+  s.all.forEach(function (d) {
+    d.el.classList.remove('dshwv-dancing')
+    d.el.classList.add('dshwv-homing')
+    void d.el.offsetWidth
+    d.el.style.translate = ''
+    d.el.style.zIndex = ''
+    d.body.style.transform = ''
+    d.img.style.scale = ''
+    setTimeout(function () { d.el.classList.remove('dshwv-homing') }, now ? 0 : 750)
+  })
+  setTimeout(function () {
+    if (starDance) return // 又跳起来了，等下次停
+    starFriends.filter(function (f) { return f.temp }).forEach(starDismiss)
+    starFriendsSoon()
+  }, now ? 0 : 750)
+}
+starBin.push(function () { starDanceStop(true) })
+// 主角说一句；给了 text 就说这句
+function starSpeak(text) {
+  starShowMods([text ? { type: 'text', text: text, size: 8, bold: true } : { type: 'random', lines: [], size: 8 }])
+}
+function starShowMods(mods) {
+  bubbleRoundOn = true
+  bubbleSeqIdx = 2
+  applyDefaultFrame()
+  sceneOpen('custom', function () { bubbleRenderModules(mods) }, BUBBLE_MS)
+}
 // 换角色后说一句自己的话
 function starGreet() {
   try {
     closeMenu()
     if (!bubbleOn) return
-    // 当作已经翻到第二个泡泡：再点角色就回到余额，点泡泡就收起
-    bubbleRoundOn = true
-    bubbleSeqIdx = 2
-    applyDefaultFrame()
-    sceneOpen('custom', function () { bubbleRenderModules([{ type: 'random', lines: [], size: 8 }]) }, BUBBLE_MS)
+    starSpeak()
   } catch (err) {}
 }
 // 三级兜底：本泡泡指定 → 保底默认 → 内置经典（任何一级失效都不会渲染异常）
@@ -12632,6 +13116,7 @@ function express() {
   state.top = clampWidgetTop(state.top)
   root.style.top = state.top + 'px'
   root.classList.toggle('dshwv-left', !!state.flip)
+  starFriendsSoon()
 }
 function settle() {
   var vp = viewport()
@@ -13474,6 +13959,7 @@ function makeNameCell(className, text) {
   return outer
 }
 function applyRole(id, name, url) {
+  starFriendsSwap(id)
   currentRole = { id: id, name: name, url: url }
   img.src = url
   setRoleBtnText(name)
@@ -15008,9 +15494,10 @@ function convexHull(pts) {
     return lower.concat(upper)
   } catch (err) { return null }
 }
-function buildHitClipPath() {
+function buildHitClipPath(canvas) {
   try {
-    var c = hitCanvas && hitCanvas.getContext ? hitCanvas.getContext('2d') : null
+    var cv = canvas || hitCanvas
+    var c = cv && cv.getContext ? cv.getContext('2d') : null
     if (!c) return ''
     var data = c.getImageData(0, 0, 610, 610).data // 只读一次（1.5MB），别逐行读
     var pts = []
@@ -15064,7 +15551,9 @@ function isWhaleHit(e) {
   }
 }
 function onDocPointerDown(e) {
+  if (starDance) return // 跳舞时人不接点击
   if (e.target && e.target.closest) {
+    if (e.target.closest('.dshwv-friend')) { if (menuOpen) closeMenu(); return }
     if (e.target.closest('.dshwv-pop') || e.target.closest('.dshwv-menu-btn')) return
     // 点击在面板/弹窗内部：交给面板自身逻辑处理
     if (e.target.closest('.dshwv-rolelist') || e.target.closest('.dshwv-audiolist') ||
@@ -15123,6 +15612,7 @@ function onDocPointerUp(e) {
 }
 function onDocPointerCancel(e) { endDrag(e, false, true) }
 function onDocClickStopper(e) {
+  if (starDance) return
   // 只在鲸鱼命中区域拦截 click（保持透明区 pass-through）。
   // 持久注册（不随 endDrag 移除）——click 在 pointerup 之后派发，
   // 若在 endDrag 移除会导致 click 穿透到下方元素（如误打开文件）。
@@ -15130,6 +15620,7 @@ function onDocClickStopper(e) {
   // 自定义角色是不透明正方形图时，这些元素位于非透明像素上，
   // 若不豁免会被 isWhaleHit 判定命中而吞掉 click，导致点不动按钮/气泡。
   if (e.target && e.target.closest) {
+    if (e.target.closest('.dshwv-friend')) return
     if (e.target.closest('.dshwv-pop') || e.target.closest('.dshwv-menu') || e.target.closest('.dshwv-menu-btn') ||
         e.target.closest('.dshwv-rolelist') || e.target.closest('.dshwv-cropmask') || e.target.closest('.dshwv-confirmmask') ||
         e.target.closest('.dshwv-audiolist') || e.target.closest('.dshwv-audiomask') ||
@@ -15143,7 +15634,8 @@ function onDocClickStopper(e) {
 // 右键小鲸鱼唤出菜单(仅在开启「隐藏菜单按钮」时生效;菜单位置与按钮唤出一致)
 function onDocContextMenu(e) {
   try {
-    if (!menuBtnHide) return
+    if (starDance) return
+    if (e.target && e.target.closest && e.target.closest('.dshwv-friend')) return // 伙伴自己处理
     // 触摸端:原生 contextmenu(部分 Android 约 500ms 就补发)一律吞掉不触发,
     // 唤出时机统一由我们的长按计时决定,避免早于设定时长或重复开合
     if (touchDrag || (touchEndedAt > 0 && Date.now() - touchEndedAt < 1500) || longPressRecent()) {
@@ -15160,7 +15652,9 @@ function onDocContextMenu(e) {
     }
     if (!isWhaleHit(e)) return
     e.preventDefault()
-    toggleMenu()
+    // 藏了菜单按钮时右键还是开菜单（不然没有别的入口），召唤在菜单里
+    if (menuBtnHide) toggleMenu()
+    else starSummon()
   } catch (err) {}
 }
 starOn(document, 'pointerdown', onDocPointerDown, true)
@@ -15174,7 +15668,7 @@ starOn(document, 'contextmenu', onDocContextMenu, true)
 // 桌面鼠标不产生 touch 事件,原有 pointerdown/move/up 逻辑与透明区穿透完全不受影响。
 function widgetUiHit(target) {
   if (!target || !target.closest) return false
-  return !!(target.closest('.dshwv-pop') || target.closest('.dshwv-menu') || target.closest('.dshwv-menu-btn') ||
+  return !!(target.closest('.dshwv-friend') || target.closest('.dshwv-pop') || target.closest('.dshwv-menu') || target.closest('.dshwv-menu-btn') ||
     target.closest('.dshwv-rolelist') || target.closest('.dshwv-audiolist') || target.closest('.dshwv-cropmask') ||
     target.closest('.dshwv-confirmmask') || target.closest('.dshwv-audiomask') || target.closest('.dshwv-snapmask') ||
     target.closest('.dshwv-bubmask') || target.closest('.dshwv-framemask') || target.closest('.dshwv-qedit') || target.closest('.dshwv-usagepanel') ||
@@ -15359,6 +15853,7 @@ function endDrag(e, clickAllowed, cancelled) {
     // 长按刚唤出菜单:这次抬手不再当作点击(避免顺带弹出余额泡)
     if (longPressRecent()) return
     whaleClick()
+    starChorus()
     return
   }
   var dx = e.clientX - drag.startX
@@ -15555,7 +16050,16 @@ function loadSizeCfg() {
 // 群星移植：等保存的大小和位置读好再显示，免得先冒出来一个再跳过去；最多等 1.5 秒
 root.style.opacity = '0'
 var starShowTimer = setTimeout(starShow, 1500)
-function starShow() { clearTimeout(starShowTimer); root.style.opacity = '' }
+var starShown = false
+function starShow() {
+  clearTimeout(starShowTimer)
+  root.style.opacity = ''
+  if (starShown) return
+  starShown = true
+  starFriendsLoad()
+  // 输入框会从屏幕中间挪到底下，隔一会儿看看有没有挡住它
+  setInterval(function () { if (!document.hidden) starFriendsSoon() }, 1500)
+}
 loadSizeCfg().then(function () { requestAnimationFrame(starShow) })
 // v865：低频补读（回到标签页 / 打开菜单时）—— 2 秒去抖，避免密集事件里反复请求
 var sizeCfgAt = 0
