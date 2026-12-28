@@ -1,0 +1,47 @@
+{
+  "name": "st3llari-star-widget",
+  "version": "1.0.0",
+  "description": "群星小挂件：八位角色站在右下角，点一下就和你说话",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "icon": "./icon.png",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "assets",
+    "locale",
+    "icon.png",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE",
+    "PROVENANCE.md"
+  ],
+  "author": "MeteorNOX",
+  "homepage": "https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget#readme",
+  "engines": {
+    "st3llari": ">=0.1.0"
+  },
+  "st3llari": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@st3llari/api-remotes"
+      ]
+    }
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/WindLessRuotian/st3llari-star-widget.git"
+  }
+}
